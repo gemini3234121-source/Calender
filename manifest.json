@@ -1,0 +1,14 @@
+{
+  "name": "Fantasy Calendar",
+  "version": "1.0.0",
+  "manifest_version": 1,
+  "description": "Custom calendars with events and moon phases",
+  "icon": "/Calender/icon.svg",
+  "action": {
+    "title": "Calendar",
+    "icon": "/Calender/icon.svg",
+    "popover": "/Calender/index.html",
+    "width": 420,
+    "height": 640
+  }
+}
