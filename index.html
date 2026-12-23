@@ -8,7 +8,8 @@
 :root{color-scheme:dark;--bg:#1b1d33;--panel:#272b4a;--ink:#ece9dc;--mute:#9a9cbd;--brass:#d9b45b;--line:#3b3f66}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px "Noto Sans Thai",system-ui,sans-serif}
-#app{height:100%;display:flex;flex-direction:column;gap:8px;padding:10px;overflow:auto}
+body{display:flex;flex-direction:column}#bar{flex:none}#bar[hidden]{display:none}
+#app{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:10px;overflow:auto}
 button,input,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;min-width:0}
 button{cursor:pointer}button:hover,:focus-visible{border-color:var(--brass)}
 .row{display:flex;gap:6px;align-items:center}.grow{flex:1;min-width:0}
@@ -17,7 +18,7 @@ button{cursor:pointer}button:hover,:focus-visible{border-color:var(--brass)}
 .scroll{flex:1;min-height:200px;overflow:auto;border:1px solid var(--line);border-radius:8px}
 .grid{display:grid;gap:1px}
 .wd{position:sticky;top:0;background:var(--panel);text-align:center;padding:5px 2px;font-size:11px;color:var(--brass);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.day{height:56px;padding:3px;border-radius:0;border:1px solid transparent;background:#22253f;display:flex;flex-direction:column;align-items:stretch;overflow:hidden;text-align:left}
+.day{content-visibility:auto;contain-intrinsic-size:auto 44px auto 56px;height:56px;padding:3px;border-radius:0;border:1px solid transparent;background:#22253f;display:flex;flex-direction:column;align-items:stretch;overflow:hidden;text-align:left}
 .day span{display:flex;justify-content:space-between;align-items:center}
 .day small{font-size:9px;line-height:12px;white-space:nowrap;overflow:hidden;border-left:3px solid;padding-left:2px}
 .day.now{background:var(--brass);color:var(--bg);font-weight:700}
@@ -26,93 +27,162 @@ button{cursor:pointer}button:hover,:focus-visible{border-color:var(--brass)}
 label{display:flex;justify-content:space-between;gap:8px;align-items:center}
 label input,label select{width:55%}
 .msg{color:#ff9d8a}
+.day i{display:flex;gap:1px;justify-content:flex-end;height:10px;font:9px/10px system-ui}
+.moons{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px}
+.moons>div{display:flex;gap:6px;align-items:center}
+.card{background:var(--panel);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;flex:none}
+.phases{display:flex;flex-wrap:wrap;gap:4px;max-height:132px;overflow:auto}
+.phases button{padding:3px;line-height:0}.phases button.on{border-color:var(--brass);background:var(--brass)}
 </style>
 </head>
 <body>
+<div id="bar" class="row mute" style="padding:4px 10px" hidden></div>
 <div id="app">กำลังโหลด…</div>
 <svg width="0" height="0" style="position:absolute"><defs>
 <radialGradient id="lit" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#fffbe8"/><stop offset="1" stop-color="#c9c1a0"/></radialGradient>
 </defs></svg>
-<script type="module">
+<script>
+"use strict";
 const NS="io.github.owlcal/", app=document.getElementById("app");
 let OBR=null, gm=true, meta={}, vy, vm, sel, draft=null, seen="", msg="", sure=false;
+let panel=false, sureMoon=-1, live=false, pending=0, missed=false, cacheKey=NS;
+const bar=document.getElementById("bar");
 
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const mod=(a,b)=>((a%b)+b)%b;
 const num=(v,min,max,d)=>Number.isFinite(parseInt(v))?Math.min(max,Math.max(min,parseInt(v))):d;
+const COLORS=["","#e8746a","#7fb8f0","#8fd19e","#c79bf2","#f0a95c","#f29bc1","#b8c4cc"];
+const MAXMOON=8;
+const newMoon=i=>({name:i?"ดวงจันทร์ "+(i+1):"ดวงจันทร์",n:8,len:4,off:0,col:COLORS[i%COLORS.length]});
+// older saves have a single "moon" object
+const moonsOf=c=>c.moons||(c.moon?[{...newMoon(0),...c.moon}]:[]);
+const upgrade=c=>{const n=structuredCopy(c);n.moons=moonsOf(n);delete n.moon;return n};
+const structuredCopy=o=>JSON.parse(JSON.stringify(o));
 const blank=()=>({name:"ปฏิทินใหม่",year:1,month:0,day:1,start:0,
  week:["จันทร์","อังคาร","พุธ","พฤหัส","ศุกร์","เสาร์","อาทิตย์"],
  months:Array.from({length:12},(_,i)=>["เดือนที่ "+(i+1),30]),
- moon:{n:8,len:4,off:0},events:[]});
+ moons:[newMoon(0)],events:[]});
 
 const ids=()=>Object.keys(meta).filter(k=>k.startsWith(NS+"c:")&&meta[k]).map(k=>k.slice(NS.length+2));
 const activeId=()=>ids().includes(meta[NS+"active"])?meta[NS+"active"]:ids()[0];
 const cal=()=>meta[NS+"c:"+activeId()];
 const dayIndex=(c,y,m,d)=>(y-1)*c.months.reduce((s,x)=>s+x[1],0)+c.months.slice(0,m).reduce((s,x)=>s+x[1],0)+d-1;
-const phase=(c,a)=>{const {n,len,off}=c.moon,t=mod(a+off,n*len);return {i:Math.floor(t/len),left:len-t%len}};
+const phase=(m,a)=>{const t=mod(a+m.off,m.n*m.len);return {i:Math.floor(t/m.len),d:t%m.len,left:m.len-t%m.len}};
+const offsetFor=(m,i,d,a)=>mod(i*m.len+d-a,m.n*m.len);
+const phaseName=(i,n)=>i===0?"จันทร์ดับ":i*2===n?"จันทร์เต็มดวง":i*2<n?"ข้างขึ้น":"ข้างแรม";
 const eventsOn=(c,y,m,d)=>c.events.map((e,k)=>({...e,k})).filter(e=>e.m===m&&e.d===d&&(e.y===null||e.y===y));
 
 // phase 0 = new moon, 0.5 = full moon
-function moon(i,n,size){
+const icons=new Map();
+function moon(i,n,size,col){
+ const key=i+"/"+n+"/"+size+"/"+col; let s=icons.get(key); if(s)return s;
  let p=i/n; const wane=p>.5; if(wane)p=1-p;
- const k=Math.cos(2*Math.PI*p);
- return `<svg width="${size}" height="${size}" viewBox="-11 -11 22 22" role="img" aria-label="เฟส ${i+1}/${n}">
- <circle r="10" fill="#3a3d5c"/>
- <path transform="scale(${wane?-1:1},1)" d="M0,-10A10,10 0 0 1 0,10A${10*Math.abs(k)},10 0 0 ${k<0?1:0} 0,-10Z" fill="url(#lit)"/>
- <g fill="#55506a" opacity=".3"><circle cx="-3" cy="-4" r="2.6"/><circle cx="4" cy="1" r="1.8"/><circle cx="-1" cy="5" r="2"/><circle cx="3" cy="-6" r="1"/></g>
- <circle r="10" fill="none" stroke="#8e90ad" stroke-width=".5"/></svg>`;
+ const k=Math.cos(2*Math.PI*p), fill=/^#[0-9a-f]{6}$/i.test(col)?col:"url(#lit)";
+ s=`<svg width="${size}" height="${size}" viewBox="-11 -11 22 22" role="img" aria-label="เฟส ${i+1}/${n}"><circle r="10" fill="#3a3d5c" stroke="#8e90ad" stroke-width=".5"/><path ${wane?'transform="scale(-1,1)" ':""}d="M0,-10A10,10 0 0 1 0,10A${+(10*Math.abs(k)).toFixed(2)},10 0 0 ${k<0?1:0} 0,-10Z" fill="${fill}"/>${size>20?'<g fill="#55506a" opacity=".3"><circle cx="-3" cy="-4" r="2.6"/><circle cx="4" cy="1" r="1.8"/><circle cx="-1" cy="5" r="2"/><circle cx="3" cy="-6" r="1"/></g>':""}</svg>`;
+ icons.set(key,s); return s;
 }
 
+const remember=()=>{try{if(OBR)localStorage.setItem(cacheKey,JSON.stringify({meta,gm}))}catch{}};
 async function save(patch){
- const next={...meta,...patch};
+ const prev=meta, next={...meta,...patch};
  for(const k in next) if(next[k]===undefined) delete next[k];
  msg="";
  // Owlbear room metadata: 16 kB, shared by all extensions
  if(new TextEncoder().encode(JSON.stringify(next)).length>16000){msg="ข้อมูลเต็ม (จำกัด 16 kB ต่อห้อง) ลบปฏิทินหรือวันสำคัญบางส่วนก่อน";render();return false}
+ meta=next; pending++; render();
+ let ok=true;
  try{
   if(OBR) await OBR.room.setMetadata(patch); else localStorage.setItem(NS,JSON.stringify(next));
-  meta=next;
- }catch(e){msg="บันทึกไม่สำเร็จ: "+(e?.error?.message||e?.message||"ไม่ทราบสาเหตุ")}
- render(); return !msg;
+  remember();
+ }catch(e){ok=false;meta=prev;missed=true;msg="บันทึกไม่สำเร็จ: "+(e?.error?.message||e?.message||"ไม่ทราบสาเหตุ");render()}
+ // changes that arrived while saving were skipped, so read the room again
+ if(!--pending&&missed&&OBR){missed=false;try{sync(await OBR.room.getMetadata())}catch{}}
+ return ok;
 }
 const put=c=>save({[NS+"c:"+activeId()]:c});
 
 function render(){
+ const typed=document.getElementById("et")?.value||"";
  const top=app.querySelector(".scroll")?.scrollTop||0;
  const err=msg?`<div class="msg">${esc(msg)}</div>`:"";
  if(draft){app.innerHTML=err+settings();return}
  const c=cal();
+ if(panel&&c&&gm){const y=app.scrollTop;app.innerHTML=err+moonPanel(c);app.scrollTop=y;return}
  if(!c){app.innerHTML=err+(gm?`<button data-a="new">สร้างปฏิทินแรก</button>`:"<p>DM ยังไม่ได้สร้างปฏิทิน</p>");return}
  const key=[activeId(),c.year,c.month,c.day].join();
  if(key!==seen){seen=key;vy=c.year;vm=c.month;sel=c.day}
  vm=Math.min(vm,c.months.length-1);
  const [mName,len]=c.months[vm]; sel=Math.min(sel,len);
  const W=c.week.length, now=dayIndex(c,c.year,c.month,c.day), first=dayIndex(c,vy,vm,1);
- const wd=a=>c.week[mod(a+c.start,W)], ph=phase(c,now);
+ const wd=a=>c.week[mod(a+c.start,W)], moons=moonsOf(c);
 
  let h=err;
  if(gm) h+=`<div class="row"><select class="grow" data-c="active">${ids().map(id=>`<option value="${id}" ${id===activeId()?"selected":""}>${esc(meta[NS+"c:"+id].name)}</option>`).join("")}</select>
-  <button data-a="new">ปฏิทินใหม่</button><button data-a="set">ตั้งค่า</button></div>`;
- h+=`<div class="today">${moon(ph.i,c.moon.n,56)}<div class="grow"><div class="big">${esc(wd(now))} ${c.day} ${esc(c.months[c.month][0])}</div>
-  <div>ปี ${c.year}</div><div class="mute">ดวงจันทร์เฟส ${ph.i+1}/${c.moon.n}, เปลี่ยนในอีก ${ph.left} วัน</div></div></div>`;
+  <button data-a="new">ปฏิทินใหม่</button><button data-a="moons">ดวงจันทร์</button><button data-a="set">ตั้งค่า</button></div>`;
+ const date=`<div class="big">${esc(wd(now))} ${c.day} ${esc(c.months[c.month][0])}</div><div>ปี ${c.year}</div>`;
+ if(moons.length===1){const m=moons[0],p=phase(m,now);
+  h+=`<div class="today">${moon(p.i,m.n,56,m.col)}<div class="grow">${date}<div class="mute">${esc(m.name)}: เฟส ${p.i+1}/${m.n} ${phaseName(p.i,m.n)}, เปลี่ยนในอีก ${p.left} วัน</div></div></div>`;
+ }else h+=`<div class="today"><div class="grow">${date}<div class="moons">${moons.map(m=>{const p=phase(m,now);return `<div>${moon(p.i,m.n,34,m.col)}<span>${esc(m.name)}<div class="mute">${phaseName(p.i,m.n)} · อีก ${p.left} วัน</div></span></div>`}).join("")}</div></div></div>`;
  if(gm) h+=`<div class="row"><button class="grow" data-a="prev">◀ วันก่อน</button><button class="grow" data-a="next">วันถัดไป ▶</button></div>`;
  h+=`<div class="row"><button data-a="pm" aria-label="เดือนก่อน">‹</button><b class="grow" style="text-align:center">${esc(mName)}</b>
   <input type="number" data-c="vy" value="${vy}" style="width:80px" aria-label="ปี"><button data-a="nm" aria-label="เดือนถัดไป">›</button><button data-a="home">วันนี้</button></div>`;
  h+=`<div class="scroll"><div class="grid" style="grid-template-columns:repeat(${W},minmax(44px,1fr))">`;
  h+=c.week.map(w=>`<div class="wd" title="${esc(w)}">${esc(w)}</div>`).join("");
  h+="<div></div>".repeat(mod(first+c.start,W));
+ const several=moons.length>1;
  for(let d=1;d<=len;d++){
-  const p=phase(c,first+d-1), ev=eventsOn(c,vy,vm,d);
+  const a=first+d-1, ev=eventsOn(c,vy,vm,d);
   const cls=(vy===c.year&&vm===c.month&&d===c.day?" now":"")+(d===sel?" sel":"");
-  h+=`<button class="day${cls}" data-a="day" data-d="${d}"><span>${d}${moon(p.i,c.moon.n,14)}</span>${ev.slice(0,2).map(e=>`<small style="border-color:${esc(e.col)}">${esc(e.t)}</small>`).join("")}${ev.length>2?`<small>+${ev.length-2}</small>`:""}</button>`;
+  const icon=(m,size)=>moon(phase(m,a).i,m.n,size,m.col);
+  h+=`<button class="day${cls}" data-a="day" data-d="${d}"><span>${d}${moons.length===1?icon(moons[0],14):""}</span>${several?`<i>${moons.slice(0,4).map(m=>icon(m,9)).join("")}${moons.length>4?"+":""}</i>`:""}${ev.slice(0,2).map(e=>`<small style="border-color:${esc(e.col)}">${esc(e.t)}</small>`).join("")}${ev.length>2?`<small>+${ev.length-2}</small>`:""}</button>`;
  }
- const a=first+sel-1, sp=phase(c,a);
- h+=`</div></div><div class="box"><div class="row">${moon(sp.i,c.moon.n,28)}<b class="grow">${esc(wd(a))} ${sel} ${esc(mName)} ปี ${vy}</b>${gm?`<button data-a="goto">ตั้งเป็นวันนี้</button>`:""}</div>`;
+ h+=`</div></div><div class="box">${detail()}</div>`;
+ app.innerHTML=h;
+ app.querySelector(".scroll").scrollTop=top;
+ const et=document.getElementById("et"); if(et)et.value=typed;
+}
+
+// kept separate so that tapping a day does not redraw the whole month
+function detail(){
+ const c=cal(), moons=moonsOf(c), a=dayIndex(c,vy,vm,sel);
+ let h=`<div class="row"><b class="grow">${esc(c.week[mod(a+c.start,c.week.length)])} ${sel} ${esc(c.months[vm][0])} ปี ${vy}</b>${gm?`<button data-a="goto">ตั้งเป็นวันนี้</button>`:""}</div>`;
+ h+=moons.map(m=>{const p=phase(m,a);return `<div class="row">${moon(p.i,m.n,24,m.col)}<span class="grow">${esc(m.name)} <span class="mute">เฟส ${p.i+1}/${m.n} ${phaseName(p.i,m.n)}</span></span></div>`}).join("");
  h+=eventsOn(c,vy,vm,sel).map(e=>`<div class="row"><span style="color:${esc(e.col)}">◆</span><span class="grow">${esc(e.t)}${e.y===null?' <span class="mute">ทุกปี</span>':""}</span>${gm?`<button data-a="del" data-k="${e.k}">ลบ</button>`:""}</div>`).join("")||`<div class="mute">ไม่มีวันสำคัญ</div>`;
  if(gm) h+=`<div class="row"><input class="grow" id="et" placeholder="ชื่อวันสำคัญ" maxlength="60"><input type="color" id="ec" value="#e8746a" style="width:38px;height:30px"></div>
   <div class="row"><span class="grow"><input type="checkbox" id="ey" checked> ซ้ำทุกปี</span><button data-a="add">เพิ่มวันสำคัญ</button></div>`;
- app.innerHTML=h+"</div>";
- app.querySelector(".scroll").scrollTop=top;
+ return h;
+}
+
+function moonPanel(c){
+ const moons=moonsOf(c), now=dayIndex(c,c.year,c.month,c.day);
+ const num_=(l,k,i,v,max)=>`<label>${l}<input type="number" min="1" max="${max}" value="${v}" data-c="m" data-k="${k}" data-i="${i}"></label>`;
+ return `<div class="row"><b class="grow">ดวงจันทร์</b><button data-a="close">เสร็จแล้ว</button></div>
+  <div class="mute">แตะรูปเพื่อกำหนดเฟสของวันนี้ (${c.day} ${esc(c.months[c.month][0])} ปี ${c.year}) วันอื่นจะคำนวณตามให้เอง</div>`
+ +moons.map((m,i)=>{const p=phase(m,now);return `<div class="card">
+  <div class="row"><input class="grow" value="${esc(m.name)}" maxlength="30" data-c="m" data-k="name" data-i="${i}" aria-label="ชื่อดวงจันทร์">
+   <input type="color" value="${esc(m.col||"#e9e3c4")}" data-c="m" data-k="col" data-i="${i}" style="width:38px;height:30px" aria-label="สี">
+   <button data-a="mdel" data-i="${i}">${sureMoon===i?"กดอีกครั้งเพื่อลบ":"ลบ"}</button></div>
+  <div>วันนี้: เฟส ${p.i+1}/${m.n} ${phaseName(p.i,m.n)}</div>
+  <div class="phases">${Array.from({length:m.n},(_,j)=>`<button class="${j===p.i?"on":""}" data-a="ph" data-i="${i}" data-j="${j}" title="เฟส ${j+1} ${phaseName(j,m.n)}">${moon(j,m.n,28,m.col)}</button>`).join("")}</div>
+  <label>วันนี้เป็นวันที่เท่าไรของเฟส<select data-c="m" data-k="d" data-i="${i}">${Array.from({length:m.len},(_,j)=>`<option value="${j}" ${j===p.d?"selected":""}>${j+1} จาก ${m.len}</option>`).join("")}</select></label>
+  ${num_("จำนวนเฟส","n",i,m.n,64)}${num_("กี่วันเปลี่ยนเฟส","len",i,m.len,999)}
+  <div class="mute">ครบรอบทุก ${m.n*m.len} วัน</div></div>`}).join("")
+ +(moons.length<MAXMOON?`<button data-a="madd">+ เพิ่มดวงจันทร์</button>`:`<div class="mute">ครบ ${MAXMOON} ดวงแล้ว</div>`);
+}
+
+// change one moon; today's phase stays where it was unless we are setting it
+function editMoon(i,key,value){
+ const n=upgrade(cal()), m=n.moons[i]; if(!m)return;
+ const now=dayIndex(n,n.year,n.month,n.day), p=phase(m,now);
+ let {i:pi,d}=p;
+ if(key==="name")m.name=value.trim().slice(0,30)||m.name;
+ else if(key==="col")m.col=value;
+ else if(key==="ph"){pi=value;d=0}
+ else if(key==="d")d=num(value,0,m.len-1,d);
+ else if(key==="n")m.n=num(value,1,64,m.n);
+ else if(key==="len")m.len=num(value,1,999,m.len);
+ m.off=offsetFor(m,Math.min(pi,m.n-1),Math.min(d,m.len-1),now);
+ put(n);
 }
 
 function settings(){
@@ -123,7 +193,6 @@ function settings(){
  +`<b>สัปดาห์</b>`+f("1 สัปดาห์มีกี่วัน","wc",c.week.length).replace('type=','data-c="count" type=')
  +c.week.map((n,i)=>`<div class="row"><span class="mute">${i+1}</span><input class="grow wn" value="${esc(n)}" aria-label="ชื่อวัน"></div>`).join("")
  +`<label>วันที่ 1 เดือนแรก ปี 1 คือ<select id="start">${c.week.map((n,i)=>`<option value="${i}" ${i===c.start?"selected":""}>${esc(n)}</option>`).join("")}</select></label>`
- +`<b>ดวงจันทร์</b>`+f("จำนวนเฟส","pn",c.moon.n)+f("กี่วันเปลี่ยนเฟส","pl",c.moon.len)+f("เลื่อนรอบจันทร์ (วัน)","po",c.moon.off)
  +`<div class="row"><button class="grow" data-a="ok">บันทึก</button><button data-a="cancel">ยกเลิก</button><button data-a="remove">${sure?"กดอีกครั้งเพื่อลบ":"ลบปฏิทิน"}</button></div>`;
 }
 
@@ -136,19 +205,31 @@ function readForm(){
  const week=Array.from({length:wc},(_,i)=>wn[i]??"วันที่ "+(i+1));
  const month=num(v("month"),1,mc,1)-1;
  Object.assign(c,{name:v("name")||"ปฏิทิน",year:num(v("year"),-999999,999999,c.year),month,day:num(v("day"),1,months[month][1],1),
-  months,week,start:num(v("start"),0,wc-1,0),moon:{n:num(v("pn"),1,64,8),len:num(v("pl"),1,999,4),off:num(v("po"),-99999,99999,0)}});
+  months,week,start:num(v("start"),0,wc-1,0)});
 }
 
 app.addEventListener("click",async ev=>{
  const b=ev.target.closest("[data-a]"); if(!b)return;
- const a=b.dataset.a, c=cal(), copy=()=>structuredClone(c);
- if(a==="day"){sel=+b.dataset.d;return render()}
+ const a=b.dataset.a, c=cal(), copy=()=>upgrade(c);
+ if(a==="day"){
+  sel=+b.dataset.d;
+  app.querySelector(".day.sel")?.classList.remove("sel"); b.classList.add("sel");
+  app.querySelector(".box").innerHTML=detail(); return;
+ }
  if(a==="pm"||a==="nm"){vm+=a==="nm"?1:-1;if(vm<0){vm=c.months.length-1;vy--}if(vm>=c.months.length){vm=0;vy++}sel=1;return render()}
  if(a==="home"){seen="";return render()}
  if(!gm)return;
- if(a==="new"){
+ if(a!=="mdel")sureMoon=-1;
+ if(a==="moons"||a==="close"){panel=a==="moons";msg="";app.scrollTop=0;render()}
+ else if(a==="ph")editMoon(+b.dataset.i,"ph",+b.dataset.j);
+ else if(a==="madd"){const n=copy();if(n.moons.length<MAXMOON){n.moons.push(newMoon(n.moons.length));put(n)}}
+ else if(a==="mdel"){
+  const i=+b.dataset.i; if(sureMoon!==i){sureMoon=i;return render()}
+  sureMoon=-1; const n=copy(); n.moons.splice(i,1); put(n);
+ }
+ else if(a==="new"){
   const id=Date.now().toString(36), n=blank(); n.name="ปฏิทิน "+(ids().length+1);
-  if(await save({[NS+"c:"+id]:n,[NS+"active"]:id})){draft=structuredClone(n);sure=false;render()}
+  if(await save({[NS+"c:"+id]:n,[NS+"active"]:id})){draft=upgrade(n);sure=false;render()}
  }
  else if(a==="set"){draft=copy();sure=false;render()}
  else if(a==="cancel"){draft=null;msg="";render()}
@@ -173,31 +254,67 @@ app.addEventListener("click",async ev=>{
 });
 app.addEventListener("change",ev=>{
  const k=ev.target.dataset.c;
- if(k==="active")save({[NS+"active"]:ev.target.value});
+ if(k==="m")editMoon(+ev.target.dataset.i,ev.target.dataset.k,ev.target.value);
+ else if(k==="active")save({[NS+"active"]:ev.target.value});
  else if(k==="vy"){vy=num(ev.target.value,-999999,999999,vy);render()}
  else if(k==="count"){readForm();render()}
 });
 
 const mine=m=>Object.fromEntries(Object.entries(m).filter(([k])=>k.startsWith(NS)));
 function sync(m){
+ if(pending){missed=true;return}
  const next=mine(m); if(JSON.stringify(next)===JSON.stringify(meta))return;
- meta=next; if(!draft)render();
+ meta=next; remember(); if(!draft)render();
 }
-async function start(){
- if(new URLSearchParams(location.search).has("obrref")){
-  OBR=(await import("https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm")).default;
-  OBR.onReady(async()=>{
-   gm=await OBR.player.getRole()==="GM";
-   OBR.player.onChange(p=>{const g=p.role==="GM";if(g!==gm){gm=g;draft=null;render()}});
-   OBR.room.onMetadataChange(sync);
-   meta=mine(await OBR.room.getMetadata()); render();
-  });
- }else{ // preview outside Owlbear
+
+const inOwlbear=new URLSearchParams(location.search).has("obrref");
+let cachedGm=false, slow;
+function status(text,retry){
+ bar.hidden=!text;
+ bar.innerHTML=text?`<span class="grow">${esc(text)}</span>${retry?'<button onclick="location.reload()">ลองใหม่</button>':""}`:"";
+}
+// Show the last known calendar right away, read-only, while Owlbear connects
+function preview(){
+ if(!inOwlbear){ // preview outside Owlbear
   try{meta=JSON.parse(localStorage.getItem(NS))||{}}catch{}
-  render();
+  return render();
+ }
+ gm=false;
+ try{
+  cacheKey=NS+"cache:"+atob(new URLSearchParams(location.search).get("obrref")).split(" ")[1];
+  const saved=JSON.parse(localStorage.getItem(cacheKey));
+  if(saved){meta=saved.meta;cachedGm=saved.gm;render();status("กำลังเชื่อมต่อ… (แสดงข้อมูลล่าสุดที่จำไว้)")}
+ }catch{}
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function load(){
+ for(let t=0;;t++){
+  try{
+   const [role,data]=await Promise.all([OBR.player.getRole(),OBR.room.getMetadata()]);
+   clearTimeout(slow); gm=role==="GM"; meta=mine(data); live=true;
+   status(""); remember(); render(); return;
+  }catch(e){
+   if(t>=2)status("ยังดึงข้อมูลไม่ได้ กำลังลองต่อ",true);
+   await wait(Math.min(10000,1000*(t+1)));
+  }
  }
 }
-start().catch(e=>app.textContent="โหลดไม่สำเร็จ: "+e.message);
+function connect(){
+ if(!inOwlbear)return;
+ OBR=window.OBR;
+ if(!OBR)return status("โหลดไฟล์ sdk.js ไม่สำเร็จ",true);
+ slow=setTimeout(()=>status("เชื่อมต่อ Owlbear นานผิดปกติ",true),15000);
+ OBR.onReady(()=>{
+  OBR.player.onChange(p=>{const g=p.role==="GM";if(live&&g!==gm){gm=g;draft=null;panel=false;remember();render()}});
+  OBR.room.onMetadataChange(m=>{if(live)sync(m)});
+  load();
+ });
+}
+try{preview()}catch(e){console.error(e);meta={};app.textContent="กำลังโหลด…"}
+// sdk.js is deferred, so it has run by now; this is still before the page's load event
+addEventListener("DOMContentLoaded",connect);
+if("serviceWorker" in navigator) addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
 </script>
+<script defer src="sdk.js"></script>
 </body>
 </html>
